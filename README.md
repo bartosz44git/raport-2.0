@@ -118,15 +118,62 @@ pytest                  # testy parsera + logiki pogodowej
   immutable `model_run_events` ze znacznikiem czasu **detekcji** (nie
   prawdziwego czasu inicjalizacji runu — ten nie istnieje w publicznym API).
 
+## Faza 3 — sygnały S1/S2/S3
+
+```bash
+python -m app.signals   # live: skanuje wszystkie tradeable rynki (4 stacje),
+                         # generuje S1/S2(info)/S3 albo jawnie raportuje brak z powodem
+pytest                   # + testy jednostkowe na scenariuszach syntetycznych
+```
+
+- **Model bazowy** (`src/model/bucket_probability.py`): P(finalne ekstremum
+  dnia trafi w bucket rynku), współdzielony przez S1 i S3.
+  - **LOCKED**: jeśli metryka jest monotoniczna do końca dnia (bieżące max
+    tylko rośnie, min tylko maleje) i obserwacja już rozstrzyga bucket
+    `threshold_above`(high)/`threshold_below`(low), P=1.0/0.0 bez potrzeby
+    prognozy — deterministyczny fakt fizyczny. Bucket `range`/`exact`
+    aktualnie zawierający obserwację NIE jest LOCKED (temperatura może jeszcze
+    wyjść poza zakres), więc spada do blendu ensemble.
+  - **Nie-LOCKED**: per member finalna wartość = max/min(obserwowane dotąd,
+    prognoza tego membera na resztę dnia) — fizycznie spójne połączenie
+    obserwacji z prognozą. P per model = odsetek membersów w bucket; P_model
+    = równa waga średnia po modelach z danymi. Dobowy profil (opadanie
+    prawdopodobieństwa nowego maksimum po ~15–17 lokalnie) wynika z fizyki
+    symulacji godzinowej modeli NWP, nie z ręcznie skalibrowanej krzywej
+    klimatologicznej (brak danych historycznych per stacja do jej kalibracji).
+- **S1 LOCK-IN** (`src/signals/s1_lockin.py`): sygnał gdy `|P_model − cena|`
+  po koszcie (proxy: pół spreadu — realna, żywa liczba; pełny cennik opłat
+  Polymarket to Faza 4) przekracza próg (`signal_min_net_edge`, domyślnie 3¢).
+- **S3 TAIL** (`src/signals/s3_tail.py`): P_model(bucket) < 2% a przeciwny
+  ask ≥ 4¢ (symetrycznie) → kupno przecenionej strony, tylko przy płynności
+  ≥ `s3_min_liquidity_usd` (domyślnie $500, z danych Gamma).
+- **S2 MODEL-RUN** (`src/signals/s2_modelrun.py`): w pełni przetestowana na
+  syntetycznych scenariuszach (delta istotna + cena niezmieniona → sygnał;
+  delta mała → brak; cena już się poruszyła → brak). Prawdziwy sygnał
+  transakcyjny wymaga historii cen SPRZED wykrycia runu, którą utrzymuje
+  dopiero ciągła pętla Fazy 5 — na żywych danych z pojedynczego skanu silnik
+  (`src/signals/engine.py`) pokazuje deltę P_model względem poprzedniego
+  zapisanego fetchu w SQLite jako **informację**, jawnie opisując dlaczego
+  nie emituje sygnału transakcyjnego.
+- Naprawiono przy okazji: reguła zaokrąglania w parserze nie wychwytywała
+  realnej frazy "measures temperatures to whole degrees Fahrenheit" (łapała
+  tylko "rounded to the nearest") — teraz `rounding=nearest_integer` jest
+  poprawnie wykrywane, co ma bezpośredni wpływ na determinację LOCKED.
+
+**Wynik live scanu (176 rynków, 28.08.2026):** 48 sygnałów S1, 3 sygnały S3,
+0 błędów. Realne niezgodności między modelami widoczne wprost w
+`per_model_p` (np. GEFS 0.806 vs ECMWF/ICON/GEM 0.0 dla tego samego bucketa)
+— system nie ukrywa niepewności modelowej.
+
 ## Struktura
 
 ```
 src/
-  app/         # CLI: scan (Faza 1), fixtures, status (Faza 2); później: report
-  market/      # Gamma/CLOB klienci, discovery, parser reguł
+  app/         # CLI: scan (Faza 1), fixtures, status (Faza 2), signals (Faza 3); później: report
+  market/      # Gamma/CLOB klienci, discovery, parser reguł, zaokrąglanie
   weather/     # NWS/METAR obserwacje, bieżące ekstremum, Open-Meteo ensemble, detekcja runów
-  signals/     # Faza 3: S1/S2/S3
-  model/       # Faza 3: P(max reszty dnia ≥ X | ...)
+  model/       # P(finalne ekstremum dnia w buckecie | obserwacje, ensemble)
+  signals/     # S1/S2/S3, wspólne typy sygnału, silnik orkiestrujący live scan
   strategy/    # Faza 4
   risk/        # Faza 4: limity, kill-switch
   paper/       # Faza 4: symulowana giełda (maker, price-through fill)

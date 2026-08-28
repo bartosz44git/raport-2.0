@@ -175,6 +175,34 @@ def insert_ensemble_members(
     return len(members)
 
 
+def get_previous_ensemble_fetch(conn: sqlite3.Connection, station: str, exclude_batch_id: str) -> Optional[Any]:
+    """Reconstruct the most recent OTHER ensemble fetch for this station (any
+    fetch_batch_id other than `exclude_batch_id`), for S2's before/after
+    comparison across separate CLI invocations. Returns None if this is the
+    first fetch ever stored for the station."""
+    from weather.ensemble import EnsembleFetch, EnsembleMember  # local import: avoid a weather->database->weather cycle
+
+    row = conn.execute(
+        """SELECT fetch_batch_id, fetched_at_utc FROM ensemble_members
+           WHERE station = ? AND fetch_batch_id != ?
+           ORDER BY fetched_at_utc DESC LIMIT 1""",
+        (station, exclude_batch_id),
+    ).fetchone()
+    if row is None:
+        return None
+    batch_id, fetched_at_utc = row
+    rows = conn.execute(
+        """SELECT model, member, valid_time_utc, temperature_c FROM ensemble_members
+           WHERE station = ? AND fetch_batch_id = ?""",
+        (station, batch_id),
+    ).fetchall()
+    members = [
+        EnsembleMember(model=model, member=member, valid_time_utc=datetime.fromisoformat(vt), temperature_c=temp)
+        for model, member, vt, temp in rows
+    ]
+    return EnsembleFetch(station=station, fetched_at_utc=datetime.fromisoformat(fetched_at_utc), members=members)
+
+
 def get_last_model_fingerprint(conn: sqlite3.Connection, station: str, model: str) -> Optional[str]:
     row = conn.execute(
         """SELECT fingerprint FROM model_run_events

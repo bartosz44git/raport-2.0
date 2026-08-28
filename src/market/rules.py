@@ -35,6 +35,21 @@ class Bucket(BaseModel):
     lower_inclusive: bool = True
     upper_inclusive: bool = True
 
+    def contains(self, value: float) -> bool:
+        """Whether `value` (already converted to the market's unit and
+        rounded per the market's rounding rule) satisfies this bucket."""
+        if self.kind == "exact":
+            return value == self.lower
+        if self.kind == "range":
+            lo_ok = value >= self.lower if self.lower_inclusive else value > self.lower
+            hi_ok = value <= self.upper if self.upper_inclusive else value < self.upper
+            return lo_ok and hi_ok
+        if self.kind == "threshold_above":
+            return value >= self.lower if self.lower_inclusive else value > self.lower
+        if self.kind == "threshold_below":
+            return value <= self.upper if self.upper_inclusive else value < self.upper
+        raise ValueError(f"unknown bucket kind {self.kind!r}")
+
 
 class MarketRules(BaseModel):
     station: str                     # ICAO, one of STATIONS
@@ -232,6 +247,12 @@ def _find_resolution_source(text: str) -> Optional[Literal["NWS_CLI", "METAR", "
 
 def _find_rounding(text: str) -> Literal["as_reported", "nearest_integer"]:
     if re.search(r"round(?:ed|ing)?\s+to\s+the\s+nearest", text, re.IGNORECASE):
+        return "nearest_integer"
+    # Live Polymarket wording: "measures temperatures to whole degrees
+    # Fahrenheit ... this is the level of precision that will be used when
+    # resolving the market." — a whole-degree resolution precision, i.e. the
+    # continuous reading is rounded to the nearest whole unit.
+    if re.search(r"measures?\s+temperatures?\s+to\s+(?:whole|the\s+nearest\s+\w+)\s+degrees", text, re.IGNORECASE):
         return "nearest_integer"
     return "as_reported"
 

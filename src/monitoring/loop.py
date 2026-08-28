@@ -32,6 +32,7 @@ from database.db import (
     has_existing_order,
     insert_decision_snapshot,
     insert_ensemble_members,
+    insert_loop_cycle,
     insert_market_snapshot,
     insert_metar_observations,
     insert_model_run_event,
@@ -220,6 +221,26 @@ class EventLoop:
         await self._settle_resolved(report)
 
         report.finished_at_utc = datetime.now(timezone.utc)
+        insert_loop_cycle(
+            self.conn,
+            {
+                "cycle_no": report.cycle_no,
+                "started_at_utc": report.started_at_utc.isoformat(),
+                "finished_at_utc": report.finished_at_utc.isoformat(),
+                "markets_evaluated": report.markets_evaluated,
+                "s1_signals": report.s1_signals_fired,
+                "s2_signals": report.s2_signals_fired,
+                "s3_signals": report.s3_signals_fired,
+                "orders_placed": report.orders_placed,
+                "orders_filled": report.orders_filled_this_cycle,
+                "orders_expired": report.orders_expired_this_cycle,
+                "settlements": report.settlements_this_cycle,
+                "bankroll": self.risk.current_bankroll,
+                "open_exposure": self.risk.open_exposure_usdc,
+                "realized_pnl_today": self.risk.realized_pnl_today,
+                "kill_switch": self.risk.kill_switch_triggered,
+            },
+        )
         return report
 
     async def _react_to_new_run(self, icao, model, prev_fetch, new_fetch, tradeable, now, report) -> None:

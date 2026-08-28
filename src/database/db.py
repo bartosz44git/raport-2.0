@@ -153,6 +153,28 @@ CREATE TABLE IF NOT EXISTS settlements (
     UNIQUE(order_id)
 );
 
+-- One row per completed loop cycle (monitoring/loop.py) -- the real time
+-- series behind a bankroll/exposure/activity chart. Written once at the end
+-- of each cycle; never updated afterward.
+CREATE TABLE IF NOT EXISTS loop_cycles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cycle_no INTEGER NOT NULL,
+    started_at_utc TEXT NOT NULL,
+    finished_at_utc TEXT NOT NULL,
+    markets_evaluated INTEGER NOT NULL,
+    s1_signals INTEGER NOT NULL,
+    s2_signals INTEGER NOT NULL,
+    s3_signals INTEGER NOT NULL,
+    orders_placed INTEGER NOT NULL,
+    orders_filled INTEGER NOT NULL,
+    orders_expired INTEGER NOT NULL,
+    settlements INTEGER NOT NULL,
+    bankroll REAL NOT NULL,
+    open_exposure REAL NOT NULL,
+    realized_pnl_today REAL NOT NULL,
+    kill_switch INTEGER NOT NULL
+);
+
 -- One row per detected model run, updated once the market price is observed
 -- to have reacted (or left NULL while still awaiting a reaction) -- the S2
 -- price-reaction-lag histogram in app.report reads this table.
@@ -410,6 +432,29 @@ def insert_settlement(conn: sqlite3.Connection, settlement: Any, order_id: str) 
 
 def get_settled_order_ids(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in conn.execute("SELECT order_id FROM settlements").fetchall()}
+
+
+def insert_loop_cycle(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
+    conn.execute(
+        """INSERT INTO loop_cycles
+           (cycle_no, started_at_utc, finished_at_utc, markets_evaluated, s1_signals, s2_signals, s3_signals,
+            orders_placed, orders_filled, orders_expired, settlements, bankroll, open_exposure,
+            realized_pnl_today, kill_switch)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            row["cycle_no"], row["started_at_utc"], row["finished_at_utc"], row["markets_evaluated"],
+            row["s1_signals"], row["s2_signals"], row["s3_signals"], row["orders_placed"], row["orders_filled"],
+            row["orders_expired"], row["settlements"], row["bankroll"], row["open_exposure"],
+            row["realized_pnl_today"], 1 if row["kill_switch"] else 0,
+        ),
+    )
+    conn.commit()
+
+
+def get_loop_cycles(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM loop_cycles ORDER BY id").fetchall()
+    cols = [d[0] for d in conn.execute("SELECT * FROM loop_cycles LIMIT 0").description]
+    return [dict(zip(cols, r)) for r in rows]
 
 
 def insert_model_run_reaction(

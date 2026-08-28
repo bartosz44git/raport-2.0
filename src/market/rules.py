@@ -43,7 +43,11 @@ class MarketRules(BaseModel):
     unit: Literal["F", "C"]
     bucket: Bucket
     rounding: Literal["as_reported", "nearest_integer"]
-    resolution_source: Literal["NWS_CLI", "METAR"]
+    # NWS_TIMESERIES: NOAA/NWS regional hourly-observations table
+    # (weather.gov/wrh/timeseries) — the source actually used by every live
+    # Polymarket temperature market observed on 2026-08-28, with Weather
+    # Underground as an undocumented-API secondary fallback we cannot query.
+    resolution_source: Literal["NWS_CLI", "METAR", "NWS_TIMESERIES"]
     measurement_date: date
     # Measurement window in station-LOCAL time. NWS CLI daily reports cover the
     # local calendar day; refined per-source handling lives in the weather layer.
@@ -84,6 +88,20 @@ def _find_metric(text: str) -> Optional[Literal["high", "low"]]:
 
 
 def _find_unit(text: str) -> Optional[Literal["F", "C"]]:
+    # Decisive phrasing first: real Polymarket descriptions state the actual
+    # resolution unit explicitly (e.g. "recorded ... in degrees Fahrenheit",
+    # "measures temperatures to whole degrees Fahrenheit") even while a
+    # separate, unrelated sentence explains how to toggle a UI between °F/°C
+    # display — that toggle mention must not create a false "ambiguous" unit.
+    decisive = re.findall(
+        r"(?:measures temperatures to[\w\s]*degrees|(?:recorded|reported)?\s*in degrees)\s+(fahrenheit|celsius)",
+        text,
+        re.IGNORECASE,
+    )
+    decisive_units = {u.lower() for u in decisive}
+    if len(decisive_units) == 1:
+        return "F" if "fahrenheit" in decisive_units else "C"
+
     has_f = re.search(r"°\s*F|\bfahrenheit\b", text, re.IGNORECASE) is not None
     has_c = re.search(r"°\s*C|\bcelsius\b", text, re.IGNORECASE) is not None
     if has_f and not has_c:
@@ -192,7 +210,7 @@ def _find_date(text: str, end_date_hint: Optional[datetime]) -> tuple[Optional[d
         return None, f"invalid calendar date: {year}-{month}-{day}"
 
 
-def _find_resolution_source(text: str) -> Optional[Literal["NWS_CLI", "METAR"]]:
+def _find_resolution_source(text: str) -> Optional[Literal["NWS_CLI", "METAR", "NWS_TIMESERIES"]]:
     low = text.lower()
     has_metar = "metar" in low
     has_cli = (
@@ -201,12 +219,14 @@ def _find_resolution_source(text: str) -> Optional[Literal["NWS_CLI", "METAR"]]:
         or "product=cli" in low
         or re.search(r"\bCLI\b", text) is not None
     )
-    if has_cli and not has_metar:
-        return "NWS_CLI"
-    if has_metar and not has_cli:
-        return "METAR"
-    # Both mentioned or neither → ambiguous. "National Weather Service" alone
-    # does not specify which product resolves the market.
+    has_timeseries = "wrh/timeseries" in low or "weather.gov/wrh" in low
+
+    hits = {s for s, present in (("NWS_CLI", has_cli), ("METAR", has_metar), ("NWS_TIMESERIES", has_timeseries)) if present}
+    if len(hits) == 1:
+        return hits.pop()
+    # None mentioned, or more than one distinct product referenced → ambiguous.
+    # "National Weather Service" alone does not specify which product resolves
+    # the market.
     return None
 
 
@@ -247,7 +267,7 @@ def parse_rules(
 
     source = _find_resolution_source(full)
     if source is None:
-        reasons.append("resolution source: not unambiguously NWS CLI report or METAR")
+        reasons.append("resolution source: not unambiguously one of NWS CLI report / METAR / NWS regional timeseries")
 
     if reasons:
         return ParseResult(ok=False, unparseable_reasons=reasons)

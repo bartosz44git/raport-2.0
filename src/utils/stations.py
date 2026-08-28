@@ -19,6 +19,12 @@ class Station:
 
 
 STATIONS: dict[str, Station] = {
+    # NYC: live Polymarket markets resolve off NOAA/LaGuardia (KLGA), not
+    # Central Park (KNYC) as originally briefed — confirmed 2026-08-28 from
+    # live Gamma descriptions ("...recorded by NOAA at the LaGuardia Airport
+    # Station...", https://www.weather.gov/wrh/timeseries?site=klga). KNYC
+    # kept in the registry (unused by the parser) for reference only.
+    "KLGA": Station("KLGA", "LaGuardia Airport, NY", "NYC", "America/New_York", 40.7769, -73.8740),
     "KNYC": Station("KNYC", "Central Park, NY", "NYC", "America/New_York", 40.7794, -73.9692),
     "KMDW": Station("KMDW", "Chicago Midway Intl", "Chicago", "America/Chicago", 41.7861, -87.7522),
     "KORD": Station("KORD", "Chicago O'Hare Intl", "Chicago", "America/Chicago", 41.9602, -87.9316),
@@ -30,6 +36,8 @@ STATIONS: dict[str, Station] = {
 # A bare city name is NOT enough (Chicago alone could be KMDW or KORD),
 # so bare-city markets are flagged UNPARSEABLE by the rules parser.
 STATION_PHRASES: dict[str, str] = {
+    "KLGA": "KLGA",
+    "LAGUARDIA": "KLGA",
     "KNYC": "KNYC",
     "CENTRAL PARK": "KNYC",
     "KMDW": "KMDW",

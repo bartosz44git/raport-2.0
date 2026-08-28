@@ -1,7 +1,7 @@
 # Polymarket Temperature — PAPER TRADING research system
 
 Cel: zmierzyć na żywych danych, czy trzy mechanizmy dają dodatni EV na
-intraday rynkach dziennej temperatury Polymarket (NYC/KNYC, Chicago/KMDW|KORD,
+intraday rynkach dziennej temperatury Polymarket (NYC/KLGA, Chicago/KORD,
 LA/KLAX, Miami/KMIA):
 
 - **S1 LOCK-IN** — wynik częściowo obserwowalny przed rozstrzygnięciem,
@@ -51,23 +51,42 @@ pytest                          # testy parsera reguł
 ```
 
 Parser (`src/market/rules.py`) wyciąga: stację (ICAO), próg/granice bucketa,
-jednostkę, zaokrąglanie, źródło rozstrzygnięcia (NWS CLI / METAR), datę i okno
-dnia pomiarowego w czasie lokalnym stacji. Cokolwiek niejednoznacznego
-(np. "Chicago" bez wskazania KMDW/KORD, brak źródła) → `UNPARSEABLE`
-i wykluczenie z tradingu.
+jednostkę, zaokrąglanie, źródło rozstrzygnięcia, datę i okno dnia pomiarowego
+w czasie lokalnym stacji. Cokolwiek niejednoznacznego (np. "Chicago" bez
+wskazania KMDW/KORD, brak źródła) → `UNPARSEABLE` i wykluczenie z tradingu.
+
+**Odkrycia z żywych danych (2026-08-28), które zmieniły pierwotne założenia:**
+
+- **NYC rozstrzyga się przez LaGuardia (KLGA), nie Central Park (KNYC).**
+  Wszystkie 44 żywe rynki NYC jawnie mówią "recorded by NOAA at the
+  LaGuardia Airport Station". Rejestr stacji (`src/utils/stations.py`) i
+  parser zostały zaktualizowane na KLGA; KNYC zostaje w rejestrze jako
+  nieużywana referencja. Decyzja zaakceptowana przez użytkownika.
+- **Źródło rozstrzygnięcia to NWS regional hourly timeseries
+  (`weather.gov/wrh/timeseries?site=...`), nie NWS CLI report ani METAR** jak
+  pierwotnie założono. Dodano trzeci typ `NWS_TIMESERIES` do
+  `MarketRules.resolution_source`. Wszystkich 176 aktywnych rynków (28.08.2026)
+  używa tego źródła; wtórnym źródłem jest Weather Underground (brak
+  publicznego darmowego API — Faza 2 użyje `api.weather.gov` jako
+  najbliższego publicznego odpowiednika tego samego feedu NOAA i udokumentuje
+  to jako znaną lukę względem wtórnego źródła).
+- Wykryty i naprawiony bug: zdanie instruktażowe UI ("toggle between
+  Fahrenheit and Celsius") fałszywie oznaczało jednostkę jako niejednoznaczną
+  mimo jawnego zdania rozstrzygającego ("measures temperatures to whole
+  degrees Fahrenheit"). Parser teraz priorytetyzuje to drugie.
 
 ### Fixtures parsera
 
 `tests/fixtures/descriptions.json` — pole `provenance` mówi, czy fixtures są
-LIVE czy PROVISIONAL. Odświeżenie z żywego API (wymaga sieci):
+LIVE czy PROVISIONAL. Aktualny stan: **LIVE**, 176 rzeczywistych rynków z
+Gamma (28.08.2026), z czego 8 zróżnicowanych przypadków (różne stacje,
+metryki high/low, typy bucketów) ma wypełnione pole `expected` i jest
+asercjonowanych w `tests/test_rules_parser.py`; pozostałe to surowe snapshoty
+do wglądu/przyszłej rozbudowy. Odświeżenie z żywego API:
 
 ```bash
 python -m app.fixtures --refresh
 ```
-
-Komenda zapisuje ≥5 prawdziwych descriptions wraz z `parsed_snapshot` do
-ręcznej weryfikacji; po przejrzeniu przenieś zweryfikowane wartości do pola
-`expected`, aby stały się asercjami.
 
 ## Struktura
 

@@ -28,5 +28,14 @@ class Settings(BaseSettings):
     # S3: minimum Gamma-reported liquidity (USD) for a tail signal to fire.
     s3_min_liquidity_usd: float = 500.0
 
+    # --- Paper trading + risk (Phase 4) ---
+    bankroll_usdc: float = 100.0
+    max_position_pct: float = 0.05          # 5% / $5 -- S2/S3 and S1 not-locked
+    max_locked_position_pct: float = 0.10   # 10% / $10 -- S1 LOCKED only (see risk/risk_manager.py)
+    max_exposure_pct: float = 0.30          # 30% of bankroll across all open positions
+    max_daily_loss_pct: float = 0.10        # 10% -- halts trading for the rest of the day
+    kill_switch_drawdown_pct: float = 0.25  # 25% drawdown from peak -- halts trading permanently
+    kelly_multiplier: float = 0.25          # quarter-Kelly
+
 
 settings = Settings()

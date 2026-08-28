@@ -62,3 +62,10 @@ class ClobClient:
             key=lambda lv: lv.price,
         )
         return OrderBook(token_id=token_id, bids=bids, asks=asks)
+
+    async def get_market(self, condition_id: str) -> dict[str, Any]:
+        """Raw CLOB market metadata (includes maker_base_fee/taker_base_fee,
+        minimum_tick_size, minimum_order_size, etc.) — see paper/fees.py."""
+        r = await self._client.get(f"/markets/{condition_id}")
+        r.raise_for_status()
+        return r.json()

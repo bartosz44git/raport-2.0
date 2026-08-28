@@ -165,6 +165,55 @@ pytest                   # + testy jednostkowe na scenariuszach syntetycznych
 `per_model_p` (np. GEFS 0.806 vs ECMWF/ICON/GEM 0.0 dla tego samego bucketa)
 — system nie ukrywa niepewności modelowej.
 
+## Faza 4 — egzekucja MAKER + risk
+
+```bash
+pytest   # price-through fill, brak filla przy dotknięciu, partial fill,
+         # wygaśnięcie, fees (zweryfikowane vs oficjalne przykłady docs), PnL, limity riskowe
+```
+
+- **Fees** (`src/paper/fees.py`): cennik czytany NA ŻYWO per rynek z CLOB
+  `/markets/{condition_id}` (`maker_base_fee`/`taker_base_fee`, bps) —
+  potwierdzone live 28.08.2026: **1000 bps na wszystkich próbkowanych
+  rynkach temperaturowych** (KLGA/KORD/KLAX/KMIA). Formuła opłaty to
+  dosłownie formuła z oficjalnej dokumentacji kontraktu
+  (`Polymarket/ctf-exchange`, `docs/Overview.md`, sekcja "Fees"):
+  `usdcFee = (base_fee_bps/10000) * min(price, 1-price) * size`. Testy
+  jednostkowe odtwarzają dokładnie przykłady liczbowe z tej dokumentacji.
+- **Model fill** (`src/paper/fill_model.py`) — KONSERWATYWNY:
+  - LIMIT (maker, domyślnie): fill wyłącznie przy **price-through** —
+    wymaga PORÓWNANIA dwóch snapshotów booka (`before`→`after`); sam fakt,
+    że book aktualnie stoi "za" naszą ceną, nigdy nie wystarcza (inaczej
+    kolejne pollowanie tego samego, niezmienionego stanu re-fillowałoby
+    zlecenie w nieskończoność — realny bug znaleziony i naprawiony podczas
+    pisania testów). Rozmiar filla ograniczony widoczną głębokością starego
+    najlepszego poziomu w `book_before` (standardowe założenie: cena nie
+    przeskakuje poziomu bez skonsumowania jego pełnego rozmiaru).
+  - MARKET (tylko S1 przy LOCKED — "liczy się pewność, nie cena"):
+    przechodzi przez poziomy booka od najlepszej ceny w głąb, aż do
+    wypełnienia zlecenia lub wyczerpania booka.
+  - Niewypełnione zlecenia wygasają wraz z końcem rynku
+    (`market_end_utc`).
+- **Risk** (`src/risk/risk_manager.py`): bankroll $100; S2/S3 i S1-nie-LOCKED
+  → ułamkowy Kelly 0.25 (bo to są estymaty prawdopodobieństwa, obarczone
+  błędem modelu), capped 5%/$5; **S1-LOCKED → płaski cap 10%/$10, NIE
+  Kelly** — uzasadnienie w kodzie: LOCKED to fakt deterministyczny
+  (ustalony przez monotoniczność obserwacji), nie estymata, więc nie ma
+  błędu modelu do którego trzeba by skalować Kelly w dół; jedyne ryzyko to
+  egzekucja/płynność, co uzasadnia wyższy limit. Max exposure 30%, max
+  daily loss 10% (reset przy zmianie dnia), kill-switch drawdown 25%
+  (halt **trwały**, nie resetuje się z dniem — przetestowane osobno).
+  Zakaz martingale: `size_position()` jest czystą funkcją
+  (mechanizm, locked, p_model, cena) — nigdy nie czyta historii
+  transakcji; strata może tylko pośrednio zmniejszyć następny rozmiar
+  (przez zużycie limitu exposure/daily-loss), nigdy go zwiększyć.
+- **Live demo**: pobrano żywy order book realnego rynku (Chicago
+  90-91°F), żywy cennik opłat (1000 bps), zsymulowano LIMIT (maker) na
+  `best_bid` — po 6s bez ruchu rynku zlecenie poprawnie pozostało `OPEN`
+  (zero false-fill), oraz MARKET order przeszedł przez realne poziomy
+  booka (fill=10, avg_price=0.004064, fee=0.0041 — zgodne 1:1 z
+  niezależnym przeliczeniem `compute_fee_usdc`).
+
 ## Struktura
 
 ```
@@ -174,9 +223,9 @@ src/
   weather/     # NWS/METAR obserwacje, bieżące ekstremum, Open-Meteo ensemble, detekcja runów
   model/       # P(finalne ekstremum dnia w buckecie | obserwacje, ensemble)
   signals/     # S1/S2/S3, wspólne typy sygnału, silnik orkiestrujący live scan
-  strategy/    # Faza 4
-  risk/        # Faza 4: limity, kill-switch
-  paper/       # Faza 4: symulowana giełda (maker, price-through fill)
+  strategy/    # decision.py: Signal -> order type (LIMIT/MARKET) + rozmiar (risk-sized)
+  risk/        # risk_manager.py: Kelly/flat sizing, exposure/daily-loss/kill-switch
+  paper/       # fees.py, fill_model.py, exchange.py -- symulowana giełda, PAPER ONLY
   database/    # SQLite, snapshoty append-only
   monitoring/  # Faza 5
   utils/       # konfiguracja, rejestr stacji

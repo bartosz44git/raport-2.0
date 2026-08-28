@@ -32,6 +32,7 @@ from database.db import (
     has_existing_order,
     insert_decision_snapshot,
     insert_ensemble_members,
+    insert_market_snapshot,
     insert_metar_observations,
     insert_model_run_event,
     insert_model_run_reaction,
@@ -128,6 +129,13 @@ class EventLoop:
         report = CycleReport(cycle_no=self.cycle_no, started_at_utc=started, finished_at_utc=started)
 
         markets = await discover()
+        # Every discovered market (not just the tradeable subset this cycle
+        # evaluates) is persisted here -- monitoring/validation.py joins
+        # decision_snapshots against market_snapshots.token_ids_json to
+        # recover which token is YES, and needs that row to exist once a
+        # market eventually resolves, however far in the future that is.
+        for m in markets:
+            insert_market_snapshot(self.conn, m)
         tradeable = [m for m in markets if not m["unparseable"] and m["within_horizon"] and len(m["token_ids"]) >= 2]
         if self.max_markets is not None:
             tradeable = tradeable[: self.max_markets]

@@ -88,13 +88,43 @@ do wglądu/przyszłej rozbudowy. Odświeżenie z żywego API:
 python -m app.fixtures --refresh
 ```
 
+## Faza 2 — obserwacje + prognozy
+
+```bash
+python -m app.status   # dla KLGA/KORD/KLAX/KMIA: live obserwacje NWS+METAR,
+                        # bieżące max/min dnia, ensemble (membery+kwantyle)
+pytest                  # testy parsera + logiki pogodowej
+```
+
+- **Obserwacje** (`src/weather/nws.py`, `metar.py`, `current_extreme.py`):
+  NWS `api.weather.gov/stations/{id}/observations` + METAR
+  `aviationweather.gov`. Temperatura przechowywana w °C z pełną precyzją
+  (METAR T-group daje precyzję 0.1°C, np. `T02220206` → 22.2°C — API
+  aviationweather.gov dekoduje to za nas, więc nie parsujemy `rawOb` ręcznie).
+  Każda obserwacja zapisywana jako immutable wiersz z `obs_timestamp_utc` i
+  `fetched_at_utc`. `compute_running_extreme` liczy bieżące max/min dnia w
+  oknie czasowym stacji-lokalnym z reguł rynku.
+- **Prognozy** (`src/weather/ensemble.py`, `ensemble_extreme.py`): Open-Meteo
+  ensemble (ECMWF 51, GFS/GEFS 31, ICON 41, GEM 21 memberów — potwierdzone
+  live) dla współrzędnych stacji. Zapisywane wszystkie membery per godzina.
+  `compute_member_daily_extremes` + `quantiles_c` liczą rozkład
+  (p10/p25/p50/p75/p90) prognozowanego ekstremum dnia per model.
+- **Detekcja runów** (`src/weather/model_runs.py`): Open-Meteo **nie
+  udostępnia** timestampu inicjalizacji runu w żadnym polu odpowiedzi ani w
+  nagłówkach HTTP (zweryfikowane bezpośrednio na obu endpointach — dokumentacja
+  open-meteo.com jest poza allowlistą sieci tego środowiska). Runy wykrywane
+  są przez fingerprint (SHA-256 zbioru `member|valid_time|temperatura`) per
+  model; zmiana fingerprinta między pollami = nowy run, zapisywany jako
+  immutable `model_run_events` ze znacznikiem czasu **detekcji** (nie
+  prawdziwego czasu inicjalizacji runu — ten nie istnieje w publicznym API).
+
 ## Struktura
 
 ```
 src/
-  app/         # CLI: scan (Faza 1), fixtures; później: status, report
+  app/         # CLI: scan (Faza 1), fixtures, status (Faza 2); później: report
   market/      # Gamma/CLOB klienci, discovery, parser reguł
-  weather/     # Faza 2: NWS/METAR obserwacje, Open-Meteo ensemble
+  weather/     # NWS/METAR obserwacje, bieżące ekstremum, Open-Meteo ensemble, detekcja runów
   signals/     # Faza 3: S1/S2/S3
   model/       # Faza 3: P(max reszty dnia ≥ X | ...)
   strategy/    # Faza 4

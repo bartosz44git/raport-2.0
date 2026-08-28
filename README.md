@@ -1,0 +1,88 @@
+# Polymarket Temperature — PAPER TRADING research system
+
+Cel: zmierzyć na żywych danych, czy trzy mechanizmy dają dodatni EV na
+intraday rynkach dziennej temperatury Polymarket (NYC/KNYC, Chicago/KMDW|KORD,
+LA/KLAX, Miami/KMIA):
+
+- **S1 LOCK-IN** — wynik częściowo obserwowalny przed rozstrzygnięciem,
+- **S2 MODEL-RUN** — reakcja na nowe runy modeli szybsza niż rynek,
+- **S3 TAIL** — sprzedawanie przecenionych ogonów rozkładu.
+
+Wynik "NO EDGE" jest tak samo wartościowy jak "EDGE FOUND".
+
+## Twarde zasady
+
+- **PAPER ONLY.** W kodzie nie ma i nigdy nie będzie modułu realnej egzekucji,
+  kluczy prywatnych ani żadnej ścieżki prowadzącej do realnej transakcji.
+  Wszystkie wywołania API to publiczne GET-y.
+- Zero stubów: kod działa na realnych danych z API albo rzuca wyjątek.
+- Wszystkie czasy w UTC; czas lokalny stacji wyłącznie w logice rozstrzygania.
+- Snapshoty w SQLite są append-only (immutable).
+
+## Instalacja
+
+```bash
+python3.11 -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+cp .env.example .env   # opcjonalnie; defaulty działają
+```
+
+## Wymagany dostęp sieciowy (egress)
+
+System wymaga wyjścia HTTPS do:
+
+| Host | Cel |
+|---|---|
+| `gamma-api.polymarket.com` | discovery rynków (Faza 1) |
+| `clob.polymarket.com` | order booki (Faza 1/4) |
+| `api.weather.gov` | obserwacje NWS (Faza 2) |
+| `aviationweather.gov` | METAR (Faza 2) |
+| `api.open-meteo.com`, `ensemble-api.open-meteo.com` | prognozy ensemble (Faza 2) |
+
+W środowisku Claude Code (web) hosty te muszą być dopuszczone w network policy
+środowiska — inaczej komendy poniżej zakończą się jawnym błędem sieci
+(celowo: brak jakichkolwiek danych zastępczych).
+
+## Faza 1 — discovery + parser reguł
+
+```bash
+python -m app.scan --discover   # żywe rynki temperatury z bid/ask → SQLite + tabela
+pytest                          # testy parsera reguł
+```
+
+Parser (`src/market/rules.py`) wyciąga: stację (ICAO), próg/granice bucketa,
+jednostkę, zaokrąglanie, źródło rozstrzygnięcia (NWS CLI / METAR), datę i okno
+dnia pomiarowego w czasie lokalnym stacji. Cokolwiek niejednoznacznego
+(np. "Chicago" bez wskazania KMDW/KORD, brak źródła) → `UNPARSEABLE`
+i wykluczenie z tradingu.
+
+### Fixtures parsera
+
+`tests/fixtures/descriptions.json` — pole `provenance` mówi, czy fixtures są
+LIVE czy PROVISIONAL. Odświeżenie z żywego API (wymaga sieci):
+
+```bash
+python -m app.fixtures --refresh
+```
+
+Komenda zapisuje ≥5 prawdziwych descriptions wraz z `parsed_snapshot` do
+ręcznej weryfikacji; po przejrzeniu przenieś zweryfikowane wartości do pola
+`expected`, aby stały się asercjami.
+
+## Struktura
+
+```
+src/
+  app/         # CLI: scan (Faza 1), fixtures; później: status, report
+  market/      # Gamma/CLOB klienci, discovery, parser reguł
+  weather/     # Faza 2: NWS/METAR obserwacje, Open-Meteo ensemble
+  signals/     # Faza 3: S1/S2/S3
+  model/       # Faza 3: P(max reszty dnia ≥ X | ...)
+  strategy/    # Faza 4
+  risk/        # Faza 4: limity, kill-switch
+  paper/       # Faza 4: symulowana giełda (maker, price-through fill)
+  database/    # SQLite, snapshoty append-only
+  monitoring/  # Faza 5
+  utils/       # konfiguracja, rejestr stacji
+tests/
+```

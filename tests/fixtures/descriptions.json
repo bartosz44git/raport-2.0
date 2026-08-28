@@ -1,0 +1,135 @@
+{
+  "provenance": "PROVISIONAL — reconstructed offline in the shape of real Polymarket daily-temperature market rules because this environment's network policy blocks gamma-api.polymarket.com. NOT fetched from the live API. MUST be replaced with live descriptions via `python -m app.fixtures --refresh` as soon as network egress is enabled; the Phase 1 DONE criterion 'parser tests pass on ≥5 real descriptions' is NOT met until then.",
+  "cases": [
+    {
+      "name": "nyc_exact_bucket_90F",
+      "question": "Will the highest temperature in NYC be 90°F on August 28?",
+      "description": "This market will resolve to \"Yes\" if the highest temperature recorded at Central Park, NY (station KNYC) for August 28, 2025 is exactly 90°F. Otherwise, this market will resolve to \"No\". The resolution source for this market is the National Weather Service daily climate report for Central Park, NY, available at https://forecast.weather.gov/product.php?site=OKX&issuedby=NYC&product=CLI, as first published following the end of the date in question.",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-29T00:00:00+00:00",
+      "expected": {
+        "ok": true,
+        "station": "KNYC",
+        "metric": "high",
+        "unit": "F",
+        "bucket_kind": "exact",
+        "lower": 90.0,
+        "upper": 90.0,
+        "resolution_source": "NWS_CLI",
+        "measurement_date": "2025-08-28"
+      }
+    },
+    {
+      "name": "nyc_threshold_or_above",
+      "question": "Will the highest temperature in NYC be 93°F or higher on August 28?",
+      "description": "This market will resolve to \"Yes\" if the highest temperature recorded at Central Park, NY (station KNYC) for August 28, 2025 is 93°F or higher. Otherwise, this market will resolve to \"No\". The resolution source for this market is the National Weather Service daily climate report for Central Park, NY (https://forecast.weather.gov/product.php?site=OKX&issuedby=NYC&product=CLI).",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-29T00:00:00+00:00",
+      "expected": {
+        "ok": true,
+        "station": "KNYC",
+        "metric": "high",
+        "unit": "F",
+        "bucket_kind": "threshold_above",
+        "lower": 93.0,
+        "upper": null,
+        "resolution_source": "NWS_CLI",
+        "measurement_date": "2025-08-28"
+      }
+    },
+    {
+      "name": "chicago_midway_range_bucket",
+      "question": "Will the highest temperature in Chicago be between 84-85°F on August 27?",
+      "description": "This market will resolve to \"Yes\" if the highest temperature recorded at Chicago Midway Airport (station KMDW) for August 27, 2025 is between 84-85°F (inclusive). Otherwise, this market will resolve to \"No\". The resolution source for this market is the National Weather Service daily climate report for Chicago Midway, available at https://forecast.weather.gov/product.php?site=LOT&issuedby=MDW&product=CLI.",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-28T00:00:00+00:00",
+      "expected": {
+        "ok": true,
+        "station": "KMDW",
+        "metric": "high",
+        "unit": "F",
+        "bucket_kind": "range",
+        "lower": 84.0,
+        "upper": 85.0,
+        "resolution_source": "NWS_CLI",
+        "measurement_date": "2025-08-27"
+      }
+    },
+    {
+      "name": "la_threshold_or_below",
+      "question": "Will the highest temperature in LA be 79°F or below on August 28?",
+      "description": "This market will resolve to \"Yes\" if the highest temperature recorded at Los Angeles International Airport (station KLAX) for August 28, 2025 is 79°F or below. Otherwise, this market will resolve to \"No\". The resolution source for this market is the National Weather Service daily climate report for Los Angeles Airport, available at https://forecast.weather.gov/product.php?site=LOX&issuedby=LAX&product=CLI.",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-29T00:00:00+00:00",
+      "expected": {
+        "ok": true,
+        "station": "KLAX",
+        "metric": "high",
+        "unit": "F",
+        "bucket_kind": "threshold_below",
+        "lower": null,
+        "upper": 79.0,
+        "resolution_source": "NWS_CLI",
+        "measurement_date": "2025-08-28"
+      }
+    },
+    {
+      "name": "miami_lowest_temperature",
+      "question": "Will the lowest temperature in Miami be 78°F or higher on August 28?",
+      "description": "This market will resolve to \"Yes\" if the lowest temperature recorded at Miami International Airport (station KMIA) for August 28, 2025 is 78°F or higher. Otherwise, this market will resolve to \"No\". The resolution source for this market is the National Weather Service daily climate report for Miami, available at https://forecast.weather.gov/product.php?site=MFL&issuedby=MIA&product=CLI.",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-29T00:00:00+00:00",
+      "expected": {
+        "ok": true,
+        "station": "KMIA",
+        "metric": "low",
+        "unit": "F",
+        "bucket_kind": "threshold_above",
+        "lower": 78.0,
+        "upper": null,
+        "resolution_source": "NWS_CLI",
+        "measurement_date": "2025-08-28"
+      }
+    },
+    {
+      "name": "year_inferred_from_end_date_hint",
+      "question": "Will the highest temperature in NYC be 88°F on August 28?",
+      "description": "This market will resolve to \"Yes\" if the highest temperature recorded at Central Park, NY (station KNYC) on August 28 is exactly 88°F. The resolution source is the National Weather Service daily climate report (product=CLI).",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-29T00:00:00+00:00",
+      "expected": {
+        "ok": true,
+        "station": "KNYC",
+        "metric": "high",
+        "unit": "F",
+        "bucket_kind": "exact",
+        "lower": 88.0,
+        "upper": 88.0,
+        "resolution_source": "NWS_CLI",
+        "measurement_date": "2025-08-28"
+      }
+    },
+    {
+      "name": "unparseable_bare_city_no_station",
+      "question": "Will the highest temperature in Chicago be 85°F on August 27?",
+      "description": "This market will resolve to \"Yes\" if the highest temperature recorded in Chicago for August 27, 2025 is exactly 85°F. The resolution source for this market is the National Weather Service daily climate report.",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-28T00:00:00+00:00",
+      "expected": {
+        "ok": false,
+        "reason_contains": "station"
+      }
+    },
+    {
+      "name": "unparseable_ambiguous_resolution_source",
+      "question": "Will the highest temperature in NYC be 90°F on August 28?",
+      "description": "This market will resolve to \"Yes\" if the highest temperature recorded at Central Park, NY (station KNYC) for August 28, 2025 is exactly 90°F, according to official weather data.",
+      "outcome": "Yes No",
+      "end_date_hint": "2025-08-29T00:00:00+00:00",
+      "expected": {
+        "ok": false,
+        "reason_contains": "resolution source"
+      }
+    }
+  ]
+}

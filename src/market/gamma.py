@@ -35,12 +35,16 @@ class GammaClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _get_events_page(self, offset: int, tag_slug: str | None) -> list[dict[str, Any]]:
+    async def _get_events_page(
+        self, offset: int, tag_slug: str | None, active: bool, closed: bool
+    ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {
-            "active": "true",
-            "closed": "false",
+            "active": "true" if active else "false",
+            "closed": "true" if closed else "false",
             "limit": _PAGE_SIZE,
             "offset": offset,
+            "order": "endDate",
+            "ascending": "false",
         }
         if tag_slug:
             params["tag_slug"] = tag_slug
@@ -60,16 +64,26 @@ class GammaClient:
         active-event listing and filtering by title.
         """
         for tag in _TAG_SLUGS:
-            events = await self._collect(tag)
+            events = await self._collect(tag, active=True, closed=False, max_pages=_MAX_PAGES_FALLBACK)
             if events:
                 return events
-        return await self._collect(None)
+        return await self._collect(None, active=True, closed=False, max_pages=_MAX_PAGES_FALLBACK)
 
-    async def _collect(self, tag_slug: str | None) -> list[dict[str, Any]]:
+    async def discover_resolved_temperature_events(self, max_pages: int = 20) -> list[dict[str, Any]]:
+        """Return raw Gamma event dicts for RESOLVED (closed) temperature
+        markets — used by forward validation to fetch real outcomes.
+        Newest-resolved first (order=endDate, descending)."""
+        for tag in _TAG_SLUGS:
+            events = await self._collect(tag, active=False, closed=True, max_pages=max_pages)
+            if events:
+                return events
+        return await self._collect(None, active=False, closed=True, max_pages=max_pages)
+
+    async def _collect(self, tag_slug: str | None, active: bool, closed: bool, max_pages: int) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
         offset = 0
-        for _ in range(_MAX_PAGES_FALLBACK):
-            page = await self._get_events_page(offset, tag_slug)
+        for _ in range(max_pages):
+            page = await self._get_events_page(offset, tag_slug, active, closed)
             if not page:
                 break
             for ev in page:

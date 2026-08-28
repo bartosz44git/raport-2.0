@@ -82,6 +82,90 @@ CREATE TABLE IF NOT EXISTS model_run_events (
     n_members_hours INTEGER NOT NULL,
     detected_at_utc TEXT NOT NULL
 );
+
+-- One row per (market, mechanism) evaluation per loop cycle. Written at
+-- DECISION time, before the market can possibly resolve -- forward
+-- validation (monitoring/validation.py) reads these rows and compares them
+-- against a LATER-fetched resolution outcome, so look-ahead is impossible
+-- by construction: the snapshot's content can never depend on information
+-- that did not exist yet when it was written.
+CREATE TABLE IF NOT EXISTS decision_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot_at_utc TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    condition_id TEXT,
+    mechanism TEXT NOT NULL,
+    station TEXT NOT NULL,
+    question TEXT,
+    measurement_date TEXT NOT NULL,
+    bucket_json TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    rounding TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    running_extreme_json TEXT,
+    ensemble_fetched_at_utc TEXT,
+    n_models_used INTEGER,
+    order_book_yes_json TEXT,
+    order_book_no_json TEXT,
+    p_model REAL NOT NULL,
+    locked INTEGER NOT NULL,
+    price REAL,
+    edge_gross REAL,
+    cost REAL,
+    edge_net REAL,
+    confidence REAL,
+    action TEXT,
+    decision TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    order_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_snapshots_market ON decision_snapshots(market_id, mechanism);
+
+CREATE TABLE IF NOT EXISTS paper_orders (
+    order_id TEXT PRIMARY KEY,
+    market_id TEXT NOT NULL,
+    condition_id TEXT,
+    token_id TEXT NOT NULL,
+    mechanism TEXT NOT NULL,
+    side TEXT NOT NULL,
+    order_type TEXT NOT NULL,
+    limit_price REAL,
+    size REAL NOT NULL,
+    filled_size REAL NOT NULL,
+    avg_fill_price REAL,
+    fee_paid_usdc REAL NOT NULL,
+    status TEXT NOT NULL,
+    placed_at_utc TEXT NOT NULL,
+    market_end_utc TEXT NOT NULL,
+    base_fee_bps INTEGER NOT NULL,
+    updated_at_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settlements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    settled_at_utc TEXT NOT NULL,
+    won INTEGER NOT NULL,
+    payout_usdc REAL NOT NULL,
+    cost_usdc REAL NOT NULL,
+    fee_usdc REAL NOT NULL,
+    pnl_usdc REAL NOT NULL,
+    UNIQUE(order_id)
+);
+
+-- One row per detected model run, updated once the market price is observed
+-- to have reacted (or left NULL while still awaiting a reaction) -- the S2
+-- price-reaction-lag histogram in app.report reads this table.
+CREATE TABLE IF NOT EXISTS model_run_reactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    station TEXT NOT NULL,
+    model TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    detected_at_utc TEXT NOT NULL,
+    price_at_detection REAL NOT NULL,
+    price_reacted_at_utc TEXT,
+    lag_seconds REAL
+);
 """
 
 
@@ -229,3 +313,126 @@ def insert_model_run_event(
         (station, model, fingerprint, previous_fingerprint, n_members_hours, detected_at_utc.isoformat()),
     )
     conn.commit()
+
+
+def insert_decision_snapshot(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
+    conn.execute(
+        """INSERT INTO decision_snapshots
+           (snapshot_at_utc, market_id, condition_id, mechanism, station, question, measurement_date,
+            bucket_json, unit, rounding, metric, running_extreme_json, ensemble_fetched_at_utc,
+            n_models_used, order_book_yes_json, order_book_no_json, p_model, locked, price,
+            edge_gross, cost, edge_net, confidence, action, decision, reason, order_id)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            utcnow_iso(),
+            row["market_id"],
+            row.get("condition_id"),
+            row["mechanism"],
+            row["station"],
+            row.get("question"),
+            row["measurement_date"],
+            json.dumps(row["bucket"]),
+            row["unit"],
+            row["rounding"],
+            row["metric"],
+            json.dumps(row.get("running_extreme")) if row.get("running_extreme") is not None else None,
+            row.get("ensemble_fetched_at_utc"),
+            row.get("n_models_used"),
+            json.dumps(row.get("order_book_yes")) if row.get("order_book_yes") is not None else None,
+            json.dumps(row.get("order_book_no")) if row.get("order_book_no") is not None else None,
+            row["p_model"],
+            1 if row["locked"] else 0,
+            row.get("price"),
+            row.get("edge_gross"),
+            row.get("cost"),
+            row.get("edge_net"),
+            row.get("confidence"),
+            row.get("action"),
+            row["decision"],
+            row["reason"],
+            row.get("order_id"),
+        ),
+    )
+    conn.commit()
+
+
+def upsert_paper_order(conn: sqlite3.Connection, order: Any) -> None:
+    conn.execute(
+        """INSERT INTO paper_orders
+           (order_id, market_id, condition_id, token_id, mechanism, side, order_type, limit_price, size,
+            filled_size, avg_fill_price, fee_paid_usdc, status, placed_at_utc, market_end_utc, base_fee_bps,
+            updated_at_utc)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(order_id) DO UPDATE SET
+             filled_size=excluded.filled_size, avg_fill_price=excluded.avg_fill_price,
+             fee_paid_usdc=excluded.fee_paid_usdc, status=excluded.status, updated_at_utc=excluded.updated_at_utc""",
+        (
+            order.order_id, order.market_id, order.condition_id, order.token_id, order.mechanism, order.side,
+            order.order_type, order.limit_price, order.size, order.filled_size, order.avg_fill_price,
+            order.fee_paid_usdc, order.status, order.placed_at_utc.isoformat(), order.market_end_utc.isoformat(),
+            order.base_fee_bps, utcnow_iso(),
+        ),
+    )
+    conn.commit()
+
+
+def has_existing_order(conn: sqlite3.Connection, market_id: str, mechanism: str) -> bool:
+    """True if a non-dead order already exists for this (market, mechanism) --
+    used to stop the loop from re-entering the same position every cycle a
+    signal keeps firing. EXPIRED/CANCELLED orders don't block a fresh entry."""
+    row = conn.execute(
+        """SELECT 1 FROM paper_orders WHERE market_id = ? AND mechanism = ?
+           AND status NOT IN ('EXPIRED','CANCELLED') LIMIT 1""",
+        (market_id, mechanism),
+    ).fetchone()
+    return row is not None
+
+
+def get_open_paper_orders(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM paper_orders WHERE status IN ('OPEN','PARTIALLY_FILLED')"
+    ).fetchall()
+    cols = [d[0] for d in conn.execute("SELECT * FROM paper_orders LIMIT 0").description]
+    return [dict(zip(cols, r)) for r in rows]
+
+
+def insert_settlement(conn: sqlite3.Connection, settlement: Any, order_id: str) -> None:
+    conn.execute(
+        """INSERT OR IGNORE INTO settlements (order_id, settled_at_utc, won, payout_usdc, cost_usdc, fee_usdc, pnl_usdc)
+           VALUES (?,?,?,?,?,?,?)""",
+        (
+            order_id, utcnow_iso(), 1 if settlement.won else 0, settlement.payout_usdc, settlement.cost_usdc,
+            settlement.fee_usdc, settlement.pnl_usdc,
+        ),
+    )
+    conn.commit()
+
+
+def get_settled_order_ids(conn: sqlite3.Connection) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT order_id FROM settlements").fetchall()}
+
+
+def insert_model_run_reaction(
+    conn: sqlite3.Connection, station: str, model: str, market_id: str, detected_at_utc: datetime, price_at_detection: float
+) -> int:
+    cur = conn.execute(
+        """INSERT INTO model_run_reactions (station, model, market_id, detected_at_utc, price_at_detection)
+           VALUES (?,?,?,?,?)""",
+        (station, model, market_id, detected_at_utc.isoformat(), price_at_detection),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def mark_model_run_reacted(conn: sqlite3.Connection, reaction_id: int, reacted_at_utc: datetime, lag_seconds: float) -> None:
+    conn.execute(
+        "UPDATE model_run_reactions SET price_reacted_at_utc = ?, lag_seconds = ? WHERE id = ?",
+        (reacted_at_utc.isoformat(), lag_seconds, reaction_id),
+    )
+    conn.commit()
+
+
+def get_pending_model_run_reactions(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM model_run_reactions WHERE lag_seconds IS NULL").fetchall()
+    cols = [d[0] for d in conn.execute("SELECT * FROM model_run_reactions LIMIT 0").description]
+    return [dict(zip(cols, r)) for r in rows]

@@ -214,12 +214,76 @@ pytest   # price-through fill, brak filla przy dotknięciu, partial fill,
   booka (fill=10, avg_price=0.004064, fee=0.0041 — zgodne 1:1 z
   niezależnym przeliczeniem `compute_fee_usdc`).
 
+## Faza 5 — pętla event-driven + walidacja forward + raport
+
+```bash
+python -m app.loop --cycles 3 --max-markets 20 --sleep-s 30   # live event loop
+python -m app.report                                          # raport per mechanizm
+pytest                                                          # + testy harmonogramu i walidacji
+```
+
+- **Pętla** (`src/monitoring/loop.py`, `schedule.py`) — NIE stały interwał,
+  trzy niezależnie taktowane podsystemy w jednym cyklu:
+  - obserwacje: 60s gdy stacja jest w oknie 10:00–20:00 czasu lokalnego,
+    inaczej 600s (`monitoring/schedule.py::observation_interval_s`);
+  - runy modeli: sprawdzane co 60s; wykrycie nowego runu **natychmiast**
+    w tym samym cyklu generuje realny sygnał S2 (fetch booka → cena
+    "przed" = cena w chwili detekcji, cena "po" porównywana w kolejnych
+    cyklach) — end-to-end reakcja rzędu sekund, dobrze pod limitem 2 min;
+  - order book: odświeżany dla każdego rynku przed jego decyzją S1/S3 w
+    danym cyklu + co 300s dla otwartych pozycji.
+  Każda ewaluacja (rynek × mechanizm) zapisuje immutable wiersz w
+  `decision_snapshots` PRZED możliwością rozstrzygnięcia rynku — zero
+  look-ahead z konstrukcji, nie z późniejszej weryfikacji.
+- **Realny bug znaleziony i naprawiony podczas pierwszego live runu**:
+  silnik nie sprawdzał, czy dla danego (rynek, mechanizm) już istnieje
+  otwarte/wypełnione zlecenie, więc przy każdym cyklu ponownie wchodził w
+  tę samą pozycję dopóki sygnał trwał (5 sygnałów × kolejne cykle = 25
+  duplikatów w pierwszym teście). Naprawione (`database.db::has_existing_order`,
+  wywoływane przed `decide_order`); status `EXPIRED`/`CANCELLED` poprawnie
+  NIE blokuje ponownego wejścia. 6 nowych testów regresyjnych.
+- **Drugi realny bug**: `strategy/decision.py` przekazywało do Kelly'ego
+  `signal.p_model` (zawsze P(YES)) sparowane z ceną strony NO przy
+  `BUY_NO` — dawało niemal zawsze ujemny "edge" i zerowy rozmiar mimo
+  realnego dodatniego `edge_net` w sygnale. Naprawione: dla `BUY_NO` do
+  Kelly'ego idzie `1 - p_model`.
+- **Walidacja forward** (`src/monitoring/validation.py`): dopasowuje
+  `decision_snapshots` do realnych rozstrzygnięć pobranych live z Gamma
+  (`outcomePrices` rozstrzygniętego rynku = `["1","0"]`/`["0","1"]` —
+  potwierdzone na 174 prawdziwych rozstrzygniętych rynkach temperaturowych,
+  m.in. z 27.08.2026). Liczy Brier score, kalibrację (biny), realized edge
+  z bootstrapowym 95% CI (2000 resampli), PnL i drawdown z tabeli
+  `settlements`. Cała matematyka zweryfikowana testami na syntetycznych
+  danych o znanych właściwościach (Brier=0 dla idealnych predykcji,
+  Brier=0.25 dla P=0.5, CI wykluczające 0 dla silnej realnej przewagi, CI
+  obejmujące 0 dla fair-coin).
+- **Raport** (`python -m app.report`) — per mechanizm S1/S2/S3 osobno;
+  `n<30` dopasowanych rozstrzygniętych snapshotów → **"INSUFFICIENT DATA"**
+  zamiast fabrykowanej liczby. Histogram opóźnień reakcji ceny na runy dla
+  S2. Sekcja sanity-check (realizm fill modelu, płynność, zgodność reguł
+  rozstrzygania, leakage) z werdyktem każdego punktu z osobna.
+- **Live run (3 cykle, 28.08.2026)**: rzeczywiste odstępy czasowe między
+  cyklami (~65s), 10 rynków/cykl, 60 immutable decision snapshots, 6
+  unikalnych zleceń paper (bez duplikatów po naprawie), 0 rozstrzygniętych
+  pozycji jeszcze (rynki na dziś/jutro — fizycznie nie mogą się rozstrzygnąć
+  w oknie testu). `python -m app.report` na żywo: pobrał 1672 prawdziwe
+  rozstrzygnięte wyniki z Gamma, poprawnie dopasował 0 do naszych snapshotów
+  (uczciwe — jeszcze nic się nie rozstrzygnęło) i zwrócił **INSUFFICIENT
+  DATA** dla wszystkich trzech mechanizmów, zgodnie z regułą n<30. Jeden
+  przejściowy `ConnectTimeout` do Open-Meteo przez proxy podczas pierwszej
+  próby — kod poprawnie się wysypał zamiast użyć nieaktualnych danych;
+  powtórzenie przeszło czysto.
+- **Znana luka** (zgłoszona w sanity-checks raportu): wtórne źródło
+  rozstrzygnięcia realnych rynków (Weather Underground) nie jest odpytywane
+  — używamy `api.weather.gov` jako najbliższego publicznego odpowiednika
+  głównego źródła NOAA.
+
 ## Struktura
 
 ```
 src/
-  app/         # CLI: scan (Faza 1), fixtures, status (Faza 2), signals (Faza 3); później: report
-  market/      # Gamma/CLOB klienci, discovery, parser reguł, zaokrąglanie
+  app/         # CLI: scan, fixtures, status, signals, loop, report
+  market/      # Gamma/CLOB klienci, discovery, parser reguł, zaokrąglanie, rozstrzygnięcia
   weather/     # NWS/METAR obserwacje, bieżące ekstremum, Open-Meteo ensemble, detekcja runów
   model/       # P(finalne ekstremum dnia w buckecie | obserwacje, ensemble)
   signals/     # S1/S2/S3, wspólne typy sygnału, silnik orkiestrujący live scan
@@ -227,7 +291,7 @@ src/
   risk/        # risk_manager.py: Kelly/flat sizing, exposure/daily-loss/kill-switch
   paper/       # fees.py, fill_model.py, exchange.py -- symulowana giełda, PAPER ONLY
   database/    # SQLite, snapshoty append-only
-  monitoring/  # Faza 5
+  monitoring/  # schedule.py, loop.py (event-driven), validation.py (forward validation)
   utils/       # konfiguracja, rejestr stacji
 tests/
 ```

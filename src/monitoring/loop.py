@@ -22,13 +22,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
+import httpx
+
 from database.db import (
     connect,
     get_last_model_fingerprint,
-    get_open_paper_orders,
     get_pending_model_run_reactions,
     get_previous_ensemble_fetch,
     get_settled_order_ids,
+    get_settlement_history,
+    get_trackable_paper_orders,
     has_existing_order,
     insert_decision_snapshot,
     insert_ensemble_members,
@@ -54,7 +57,14 @@ from monitoring.schedule import (
     DueTracker,
     observation_interval_s,
 )
-from paper.exchange import PaperOrder, new_limit_order, new_market_order, poll_limit_order, poll_market_order, settle
+from paper.exchange import (
+    PaperOrder,
+    new_limit_order,
+    new_market_order,
+    poll_limit_order,
+    poll_market_order,
+    settle,
+)
 from paper.fees import fetch_fee_bps
 from risk.risk_manager import RiskManager
 from signals.s1_lockin import generate_s1_signal
@@ -105,6 +115,21 @@ class EventLoop:
         self.open_orders: dict[str, PaperOrder] = {}
         self.fee_bps_cache: dict[str, tuple[int, int]] = {}  # condition_id -> (maker,taker)
         self.cycle_no = 0
+        self._load_state_from_db()
+
+    def _load_state_from_db(self) -> None:
+        """Restores cross-restart state: each hourly `app.loop` invocation is
+        a fresh process, so without this, every order and every bit of risk
+        state placed/updated in a prior run would be invisible here -- no
+        further fill polling, no settlement checking, and bankroll/exposure/
+        kill-switch silently reset to defaults every hour."""
+        for row in get_trackable_paper_orders(self.conn):
+            order = PaperOrder.model_validate(row)
+            self.open_orders[order.order_id] = order
+        open_exposure_usdc = sum(
+            o.filled_size * (o.avg_fill_price or 0.0) for o in self.open_orders.values() if o.filled_size > 0
+        )
+        self.risk.replay_settlement_history(get_settlement_history(self.conn), open_exposure_usdc)
 
     async def aclose(self) -> None:
         await self.gamma.aclose()
@@ -283,8 +308,11 @@ class EventLoop:
                     decision = f"BLOCKED_BY_RISK: {order_decision.reason}"
                 else:
                     order_id = await self._place_order(mechanism, m, signal, order_decision, now)
-                    decision = "SIGNAL_PLACED"
-                    report.orders_placed += 1
+                    if order_id is None:
+                        decision = "PLACEMENT_FAILED_FEE_LOOKUP"
+                    else:
+                        decision = "SIGNAL_PLACED"
+                        report.orders_placed += 1
 
         insert_decision_snapshot(
             self.conn,
@@ -318,12 +346,18 @@ class EventLoop:
             },
         )
 
-    async def _place_order(self, mechanism, m, signal, order_decision, now) -> str:
+    async def _place_order(self, mechanism, m, signal, order_decision, now) -> Optional[str]:
         rules_station = m["rules"]["station"]
         token_id = str(m["token_ids"][0] if signal.action == "BUY_YES" else m["token_ids"][1])
         book = self.last_seen_books.get(token_id)
         end_dt = datetime.fromisoformat(m["end_date_utc"]) if m.get("end_date_utc") else now
-        maker_bps, taker_bps = await self._get_fee_bps(m["condition_id"])
+        try:
+            maker_bps, taker_bps = await self._get_fee_bps(m["condition_id"])
+        except httpx.HTTPError:
+            # Gamma still lists this market as tradeable but its CLOB listing
+            # is gone (observed as a 404 on /markets/{condition_id}) -- skip
+            # this one signal rather than aborting the whole cycle burst.
+            return None
 
         if order_decision.order_type == "MARKET":
             price_ref = book.best_ask if book else signal.price
@@ -349,10 +383,28 @@ class EventLoop:
                 continue
             if order.order_type == "MARKET":
                 continue  # market orders resolve at placement time
+            if now >= order.market_end_utc:
+                # Past its measurement window with no book fetch needed --
+                # loading years of formerly-orphaned open orders at startup
+                # (see _load_state_from_db) means most of these are old
+                # markets that have long since resolved or been delisted
+                # from the CLOB; expiring them here avoids one HTTP call per
+                # stale order every cycle.
+                order.status = "EXPIRED"
+                self.open_orders[order_id] = order
+                upsert_paper_order(self.conn, order)
+                report.orders_expired_this_cycle += 1
+                continue
             if not refresh_due:
                 continue
             book_before = self.last_seen_books.get(order.token_id)
-            book_after = await self._get_book(order.token_id)
+            try:
+                book_after = await self._get_book(order.token_id)
+            except httpx.HTTPError:
+                # Same delisted-market 404 risk as the fee lookup in
+                # _place_order -- skip this order this cycle rather than
+                # aborting the whole burst; it is retried next cycle.
+                continue
             prior_status = order.status
             order = poll_limit_order(order, book_before, book_after, now)
             self.open_orders[order_id] = order

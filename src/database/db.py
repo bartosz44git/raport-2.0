@@ -418,6 +418,32 @@ def get_open_paper_orders(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(zip(cols, r)) for r in rows]
 
 
+def get_trackable_paper_orders(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Every order that still needs in-process tracking after a restart:
+    not yet fully resolved (OPEN/PARTIALLY_FILLED, for continued fill
+    polling) or holding filled shares not yet settled (FILLED, or
+    EXPIRED-with-a-partial-fill, for settlement polling). Each hourly
+    `app.loop` invocation is a fresh process with empty in-memory state, so
+    without this, any order surviving past the burst that placed it would
+    never be looked at again."""
+    settled_ids = get_settled_order_ids(conn)
+    rows = conn.execute(
+        "SELECT * FROM paper_orders WHERE status IN ('OPEN','PARTIALLY_FILLED') OR filled_size > 0"
+    ).fetchall()
+    cols = [d[0] for d in conn.execute("SELECT * FROM paper_orders LIMIT 0").description]
+    orders = [dict(zip(cols, r)) for r in rows]
+    return [o for o in orders if o["order_id"] not in settled_ids]
+
+
+def get_settlement_history(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Past settlements in chronological order, for replaying bankroll/
+    drawdown state into a fresh RiskManager after a process restart."""
+    rows = conn.execute(
+        "SELECT settled_at_utc, cost_usdc, pnl_usdc FROM settlements ORDER BY settled_at_utc ASC"
+    ).fetchall()
+    return [{"settled_at_utc": r[0], "cost_usdc": r[1], "pnl_usdc": r[2]} for r in rows]
+
+
 def insert_settlement(conn: sqlite3.Connection, settlement: Any, order_id: str) -> None:
     conn.execute(
         """INSERT OR IGNORE INTO settlements (order_id, settled_at_utc, won, payout_usdc, cost_usdc, fee_usdc, pnl_usdc)

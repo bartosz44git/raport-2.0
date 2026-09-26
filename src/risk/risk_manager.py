@@ -104,6 +104,17 @@ class RiskManager:
     def record_fill(self, cost_usdc: float) -> None:
         self.open_exposure_usdc += cost_usdc
 
+    def replay_settlement_history(self, settlements: list[dict], open_exposure_usdc: float) -> None:
+        """Restores bankroll/peak-drawdown/kill-switch state after a process
+        restart by replaying past settlements in chronological order, then
+        applies the current cost of filled-but-unsettled positions as
+        exposure. Runs once at startup, before any live trading -- it does
+        not violate size_position()'s "no martingale" contract, since no
+        sizing decision is made during the replay."""
+        for s in settlements:
+            self.record_settlement(s["cost_usdc"], s["pnl_usdc"], datetime.fromisoformat(s["settled_at_utc"]))
+        self.open_exposure_usdc = open_exposure_usdc
+
     def record_settlement(self, cost_usdc: float, pnl_usdc: float, as_of_utc: datetime) -> None:
         self._roll_day_if_needed(as_of_utc)
         self.open_exposure_usdc = max(0.0, self.open_exposure_usdc - cost_usdc)

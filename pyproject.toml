@@ -1,0 +1,24 @@
+[project]
+name = "polymarket-temp-paper"
+version = "0.1.0"
+description = "PAPER-ONLY research system for Polymarket intraday temperature markets (NYC/Chicago/LA/Miami). No real execution code exists or will exist in this codebase."
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
